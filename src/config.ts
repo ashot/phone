@@ -10,7 +10,11 @@ export type Config = {
   agent_id?: string;
   voice_id?: string;
   llm?: string;
+  /** A Cloudflare named tunnel (stable hostname) for Twilio to reach the daemon; without one, calls use quick tunnels. */
+  tunnel?: TunnelConfig;
 };
+
+export type TunnelConfig = { name: string; id: string; hostname: string; credentials: string };
 
 export const CONFIG_DIR = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "phone");
 export const CONFIG_PATH = join(CONFIG_DIR, "config.json");
@@ -21,7 +25,7 @@ export const DEFAULTS = {
   tts_model: "eleven_v3_conversational",
 };
 
-const ENV: Record<keyof Config, string> = {
+const ENV: Record<Exclude<keyof Config, "tunnel">, string> = {
   elevenlabs_api_key: "ELEVENLABS_API_KEY",
   twilio_account_sid: "TWILIO_ACCOUNT_SID",
   twilio_auth_token: "TWILIO_AUTH_TOKEN",
@@ -44,6 +48,16 @@ export function loadConfig(): Config {
   return cfg;
 }
 
+// A bad tunnel entry should not stop calls: the daemon falls back to a quick tunnel, and doctor reports why.
+export function tunnelConfig(cfg: Config): TunnelConfig | undefined {
+  const t = cfg.tunnel;
+  if (!t) return undefined;
+  const missing = (["name", "id", "hostname", "credentials"] as const).filter((k) => typeof t[k] !== "string" || !t[k]);
+  if (missing.length) throw new PhoneError(`tunnel in ${CONFIG_PATH} is missing ${missing.join(", ")}`, "It needs name, id, hostname and credentials; see the Tunnel section of the phone README.");
+  if (!/^[0-9a-f-]{36}$/.test(t.id)) throw new PhoneError(`tunnel.id "${t.id}" is not a tunnel UUID`, "Copy the ID column from `cloudflared tunnel list`.");
+  return { ...t, hostname: t.hostname.replace(/^https?:\/\//, "").replace(/\/.*$/, "") };
+}
+
 export function saveConfig(cfg: Config) {
   mkdirSync(CONFIG_DIR, { recursive: true });
   writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
@@ -61,7 +75,7 @@ export function requireConfig(cfg: Config, keys: (keyof Config)[]): Required<Con
   if (missing.length) {
     throw new PhoneError(
       `phone is not set up: missing ${missing.join(", ")}.`,
-      `Run \`phone setup\` (reads ${missing.map((k) => ENV[k]).join(", ")} from the environment or flags). \`phone doctor\` shows what is configured.`,
+      `Run \`phone setup\` (reads ${missing.map((k) => ENV[k as keyof typeof ENV]).join(", ")} from the environment or flags). \`phone doctor\` shows what is configured.`,
     );
   }
   return cfg as Required<Config>;

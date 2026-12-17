@@ -64,6 +64,7 @@ The RESULT block gives `goal achieved` (success/failure/unknown), an `outcome` l
 - Exit codes from `call` and `wait`: 0 means the call is over, 2 means still in progress, 3 means a question is waiting for you, 1 means it never connected (busy, no answer, bad number) or an error.
 - `phone ls` is the call history (date, status, length, goal achieved). `phone transcript <id>` gives the result followed by every line, timed on the recording's clock; add `--json` for the full record.
 - `phone view` opens the call log in a browser for a human, and `phone view <id>` opens one call: summary, recording, and a transcript you can click to jump through the audio. Calls are recorded by default; pass `--no-record` to turn that off.
+- Before dialing, the daemon opens a public tunnel for Twilio (the status line shows how long it took). If a call fails with a tunnel error, run `phone doctor`: its tunnel check brings one up and says what is wrong. The failed call's `daemon.log` has every probe and cloudflared's output. Setup is in the README's Tunnel section.
 - The agent says it is an AI if asked. It hangs up on voicemail unless the brief says what message to leave.
 
 ## Example brief

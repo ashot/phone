@@ -1,9 +1,9 @@
 // One daemon process owns one call: it runs the public tunnel, bridges Twilio media to the
 // ElevenLabs voice agent, records every event, and takes commands on a local unix socket.
-import { spawn, type ChildProcess } from "child_process";
 import { join } from "path";
 import { appendFileSync, existsSync, unlinkSync } from "fs";
-import { loadConfig, PhoneError, DEFAULTS } from "./config";
+import { loadConfig, PhoneError, DEFAULTS, tunnelConfig } from "./config";
+import { openTunnel, TunnelError } from "./tunnel";
 import { elevenlabs, twilio } from "./providers";
 import { callDir, eventWriter, readEvents, readMeta, updateMeta, type Meta } from "./store";
 import { dtmfAudio, VALID_KEYS } from "./audio";
@@ -33,7 +33,7 @@ export async function runDaemon(id: string) {
   const log = (...args: any[]) => appendFileSync(join(callDir(id), "daemon.log"), `${new Date().toISOString()} ${args.join(" ")}\n`);
   const setMeta = (patch: Partial<Meta>) => (meta = updateMeta(id, patch));
 
-  let tunnel: ChildProcess | undefined;
+  let closeTunnel: (() => void) | undefined;
   let host = "";
   let twilioWs: any;
   let streamSid = "";
@@ -91,7 +91,7 @@ export async function runDaemon(id: string) {
     await hangupTwilio();
     try { elWs?.close(); } catch {}
     try { twilioWs?.close(); } catch {}
-    tunnel?.kill();
+    closeTunnel?.();
     await restoreNumber();
     try { control.stop(true); } catch {}
     if (existsSync(sockPath)) unlinkSync(sockPath);
@@ -292,38 +292,23 @@ export async function runDaemon(id: string) {
 
   // ---- tunnel -------------------------------------------------------------
   async function startTunnel(port: number): Promise<string> {
-    // --config /dev/null: a global ~/.cloudflared/config.yml ingress would otherwise override --url.
-    tunnel = spawn("cloudflared", ["tunnel", "--config", "/dev/null", "--no-autoupdate", "--url", `http://127.0.0.1:${port}`], { stdio: ["ignore", "pipe", "pipe"] });
-    const url = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new PhoneError("cloudflared did not produce a tunnel URL within 40s.", "Check internet access; run `phone doctor`.")), 40000);
-      const onData = (d: Buffer) => {
-        const m = String(d).match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
-        if (m) {
-          clearTimeout(timer);
-          resolve(m[0]);
-        }
-      };
-      tunnel!.stdout!.on("data", onData);
-      tunnel!.stderr!.on("data", onData);
-      tunnel!.on("error", (e) => reject(new PhoneError(`Could not start cloudflared: ${e.message}`, "Install it with `brew install cloudflared`.")));
-      tunnel!.on("exit", (code) => !ended && reject(new PhoneError(`cloudflared exited (${code}) before the tunnel was ready.`)));
-    });
-    // Quick tunnels take a few seconds to route, and Twilio must reach it on the first try. Probe
-    // through Cloudflare's edge by IP and never look the new hostname up: any resolver asked before
-    // the record exists (ours, 1.1.1.1, 8.8.8.8, possibly Twilio's) caches NXDOMAIN for minutes.
-    // The record exists by the time the route answers.
-    const hostname = new URL(url).hostname;
-    const [edge] = await Bun.dns.lookup("api.trycloudflare.com", { family: 4 });
-    for (let i = 0; i < 90; i++) {
-      // Async on purpose: this process serves /health, so a blocking probe would deadlock.
-      const probe = Bun.spawn(["curl", "-s", "-m", "3", "-o", "/dev/null", "-w", "%{http_code}", "--resolve", `${hostname}:443:${edge.address}`, `${url}/health`]);
-      if ((await new Response(probe.stdout).text()) === "200") {
-        log("tunnel ready", url);
-        return url;
-      }
-      await Bun.sleep(500);
+    let named;
+    try {
+      named = tunnelConfig(cfg);
+    } catch (e: any) {
+      log("tunnel config ignored:", e.message);
     }
-    throw new PhoneError("The cloudflared tunnel never became reachable (45s+).", "Retry the call; if it keeps failing, check `cloudflared` and your network.");
+    try {
+      const t = await openTunnel(port, named, (line) => log(line));
+      closeTunnel = t.close;
+      log(`tunnel ready (${t.kind}) ${t.url} in ${t.ms}ms`);
+      emit("status", { status: "starting", detail: `tunnel ready in ${(t.ms / 1000).toFixed(1)}s (${t.kind === "named" ? t.url.replace("https://", "") : "quick tunnel"})` });
+      return t.url;
+    } catch (e: any) {
+      // The error event keeps the probe codes and cloudflared's last lines, so a failed call is diagnosable from its events alone.
+      if (e instanceof TunnelError) emit("tunnel_failed", { attempts: e.diagnostics });
+      throw e;
+    }
   }
 
   // ---- control socket -----------------------------------------------------

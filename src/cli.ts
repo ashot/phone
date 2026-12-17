@@ -4,7 +4,8 @@ import { spawn } from "child_process";
 import { openSync, readFileSync, existsSync, rmSync } from "fs";
 import { join } from "path";
 import guide from "../GUIDE.md" with { type: "text" };
-import { loadConfig, readConfigFile, saveConfig, requireConfig, normalizeNumber, PhoneError, DEFAULTS, CONFIG_PATH, type Config } from "./config";
+import { loadConfig, readConfigFile, saveConfig, requireConfig, normalizeNumber, PhoneError, DEFAULTS, CONFIG_PATH, tunnelConfig, type Config } from "./config";
+import { testTunnel } from "./tunnel";
 import { elevenlabs, twilio, agentSpec, creditStatus, AGENT_NAME } from "./providers";
 import { callDir, createCall, isAlive, listCalls, newCallId, readCursor, readEvents, readMeta, writeCursor, type Meta, type PhoneEvent } from "./store";
 import { renderEvent, renderResult } from "./render";
@@ -373,6 +374,15 @@ async function doctor() {
     const p = Bun.spawnSync(["cloudflared", "--version"]);
     if (!p.success) throw new PhoneError("not installed", "brew install cloudflared");
     return String(p.stdout).trim().split("\n")[0];
+  });
+  await check("tunnel", async () => {
+    const named = tunnelConfig(cfg);
+    const t = await testTunnel(named);
+    const took = `ready in ${(t.ms / 1000).toFixed(1)}s`;
+    if (t.kind === "named") return `named ${named!.name} -> ${t.url} ${took}`;
+    if (!named) throw new PhoneError(`no named tunnel configured; the quick-tunnel fallback came up (${took}) but flaps and rate-limits`, "Set one up as in the Tunnel section of the phone README.");
+    if (/in use by another call/.test(t.fellBackBecause ?? "")) return `named ${named.name} is held by a call in progress; quick fallback ${took}`;
+    throw new PhoneError(`named tunnel ${named.name} failed (${t.fellBackBecause}); quick fallback ${took}`, "Check `cloudflared tunnel info " + named.name + "` and that " + named.credentials + " exists; see the Tunnel section of the phone README.");
   });
   await check("ElevenLabs", async () => {
     requireConfig(cfg, ["elevenlabs_api_key"]);

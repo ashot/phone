@@ -31,7 +31,7 @@ Paste this into an agent's instructions:
 
 Each call gets its own background daemon (`phone _daemon <id>`) that:
 
-1. Starts a cloudflared quick tunnel. It checks the route through Cloudflare's edge by IP and never looks up the new hostname, because any resolver asked too early would cache NXDOMAIN.
+1. Opens a public tunnel to its local server (`src/tunnel.ts`). With a named tunnel configured it runs a connector for it and uses the tunnel's fixed hostname; otherwise, or when that fails, it starts a trycloudflare.com quick tunnel. Either way the tunnel is ready only after three rounds in a row of `/health` answering 200 on every Cloudflare edge IP. Each round's codes and cloudflared's output go to the call's `daemon.log`, and a failure also records them as a `tunnel_failed` event.
 2. Places the call through Twilio. The call's TwiML connects a bidirectional media stream to the tunnel.
 3. Bridges the 8 kHz mu-law audio to the `phone-cli` ElevenLabs agent over its websocket. Your brief is wrapped in phone-craft instructions (`src/prompt.ts`) and passed as a per-call prompt override.
 4. Writes every event to `~/.phone/calls/<id>/events.jsonl` and takes commands on `~/.phone/calls/<id>/control.sock`:
@@ -55,6 +55,23 @@ phone doctor
 `setup` checks the credentials and creates or updates the `phone-cli` voice agent: phone audio format, tools, turn-taking tuned for phone calls, and post-call analysis. It saves `~/.config/phone/config.json` with mode 600. Rerun it after changing `src/providers.ts`. Environment variables override the file: `ELEVENLABS_API_KEY`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `PHONE_FROM`, `PHONE_AGENT_ID`, `PHONE_VOICE_ID`, `PHONE_LLM`.
 
 Install with `ln -s $PWD/src/cli.ts ~/.local/bin/phone` (needs bun).
+
+### Tunnel
+
+Twilio fetches the call's TwiML and opens its media websocket through a public URL. Quick tunnels need no account but are unreliable: after one registers, Cloudflare's edge IPs answer 530 and 200 alternately for 20 to 40 seconds or more, and trycloudflare.com sometimes refuses new tunnels with HTTP 429. A named tunnel is ready in a few seconds and keeps its hostname. To set one up (needs `cloudflared tunnel login` for an account with a zone you own):
+
+```
+cloudflared tunnel create --credentials-file ~/.config/phone/tunnels/phone-cli.json phone-cli
+cloudflared tunnel route dns phone-cli phone.example.com
+```
+
+Then add it to `~/.config/phone/config.json`:
+
+```json
+"tunnel": { "name": "phone-cli", "id": "<ID from cloudflared tunnel list>", "hostname": "phone.example.com", "credentials": "/Users/you/.config/phone/tunnels/phone-cli.json" }
+```
+
+A named tunnel sends its hostname to whichever connectors are running, so it can serve only one daemon (one local port) at a time. The first call takes it, holding `~/.phone/tunnel-<name>.lock`. Calls that overlap it use a quick tunnel, and a lock left by a crashed daemon is reclaimed, with its leftover connector killed. `phone doctor` brings the tunnel up against a throwaway server and reports how long it took.
 
 ## License
 

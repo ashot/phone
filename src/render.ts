@@ -33,6 +33,10 @@ export function renderEvent(e: PhoneEvent, meta: Meta): string {
       return `${at} YOU hung up${e.now ? " (immediately)" : " (agent is saying goodbye)"}`;
     case "tool":
       return `${at} · agent used ${e.name}`;
+    case "tunnel_failed":
+      return (e.attempts ?? [])
+        .map((a: any) => `${at} · ${a.kind} tunnel probes (per edge IP):\n${pad}${(a.probes || "none").split("\n").slice(-4).join(`\n${pad}`)}`)
+        .join("\n");
     case "error":
       return `${at} ERROR: ${e.message}${e.hint ? `\n${pad}${e.hint}` : ""}`;
     case "ended":
